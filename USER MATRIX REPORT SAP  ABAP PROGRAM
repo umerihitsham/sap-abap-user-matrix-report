@@ -1,1 +1,1199 @@
 
+*&---------------------------------------------------------------------*
+*& Report ZOM_R_UAM
+*&---------------------------------------------------------------------*
+*& Title       : User Access Matrix Report
+*& Author      : M Umer Ihtisham
+*& Created on  : 01.12.2026
+
+REPORT zom_r_uam.
+
+*----------------------------------------------------------------------*
+* TOP : Tables, constants, types and global data
+*----------------------------------------------------------------------*
+TABLES: usr02, agr_users, agr_tcodes, agr_1251.   " for SELECT-OPTIONS
+
+CONSTANTS: gc_s_tcode   TYPE agr_1251-object VALUE 'S_TCODE',
+           gc_tcd       TYPE agr_1251-field  VALUE 'TCD',
+           gc_max_slots TYPE i               VALUE 8.
+
+
+TYPES ty_value TYPE c LENGTH 83.
+
+
+TYPES: BEGIN OF ty_out,
+         department TYPE adcp-department,
+         bname      TYPE usr02-bname,
+         name_textc TYPE adrp-name_text,
+         agr_name   TYPE agr_users-agr_name,
+         tcode      TYPE agr_tcodes-tcode,
+         ttext      TYPE tstct-ttext,
+         a_tc       TYPE ty_value,
+         a_tc_txt   TYPE tstct-ttext,
+         rb_prof    TYPE agr_prof-profile,
+         da_prof    TYPE ust04-profile,
+         object     TYPE agr_1251-object,
+         field1     TYPE agr_1251-field,
+         low1       TYPE ty_value,
+         field2     TYPE agr_1251-field,
+         low2       TYPE ty_value,
+         field3     TYPE agr_1251-field,
+         low3       TYPE ty_value,
+         field4     TYPE agr_1251-field,
+         low4       TYPE ty_value,
+         field5     TYPE agr_1251-field,
+         low5       TYPE ty_value,
+         field6     TYPE agr_1251-field,
+         low6       TYPE ty_value,
+         field7     TYPE agr_1251-field,
+         low7       TYPE ty_value,
+         field8     TYPE agr_1251-field,
+         low8       TYPE ty_value,
+       END OF ty_out.
+
+TYPES ty_t_out TYPE STANDARD TABLE OF ty_out WITH DEFAULT KEY.
+
+
+TYPES: BEGIN OF ty_usr,
+         bname TYPE usr02-bname,
+         uflag TYPE usr02-uflag,
+         gltgv TYPE usr02-gltgv,
+         gltgb TYPE usr02-gltgb,
+       END OF ty_usr,
+
+       BEGIN OF ty_usr21,
+         bname      TYPE usr21-bname,
+         persnumber TYPE usr21-persnumber,
+         addrnumber TYPE usr21-addrnumber,
+       END OF ty_usr21,
+
+       BEGIN OF ty_adrp,
+         persnumber TYPE adrp-persnumber,
+         date_from  TYPE adrp-date_from,
+         name_text  TYPE adrp-name_text,
+         name_first TYPE adrp-name_first,
+         name_last  TYPE adrp-name_last,
+       END OF ty_adrp,
+
+       BEGIN OF ty_adcp,
+         addrnumber TYPE adcp-addrnumber,
+         persnumber TYPE adcp-persnumber,
+         date_from  TYPE adcp-date_from,
+         department TYPE adcp-department,
+       END OF ty_adcp,
+
+       BEGIN OF ty_uinfo,
+         bname      TYPE usr02-bname,
+         department TYPE adcp-department,
+         name_textc TYPE adrp-name_text,
+       END OF ty_uinfo,
+
+       BEGIN OF ty_agr_user,
+         agr_name TYPE agr_users-agr_name,
+         uname    TYPE agr_users-uname,
+       END OF ty_agr_user,
+
+       BEGIN OF ty_agrs,
+         agr_name  TYPE agr_agrs-agr_name,
+         child_agr TYPE agr_agrs-child_agr,
+       END OF ty_agrs,
+
+       BEGIN OF ty_user_role,
+         bname    TYPE usr02-bname,
+         agr_name TYPE agr_users-agr_name,
+       END OF ty_user_role,
+
+       BEGIN OF ty_role,
+         agr_name TYPE agr_users-agr_name,
+       END OF ty_role,
+
+       BEGIN OF ty_prof,
+         agr_name TYPE agr_prof-agr_name,
+         profile  TYPE agr_prof-profile,
+       END OF ty_prof,
+
+       BEGIN OF ty_tcode,
+         agr_name TYPE agr_tcodes-agr_name,
+         tcode    TYPE agr_tcodes-tcode,
+       END OF ty_tcode,
+
+       BEGIN OF ty_1251,
+         agr_name TYPE agr_1251-agr_name,
+         counter  TYPE agr_1251-counter,
+         object   TYPE agr_1251-object,
+         auth     TYPE agr_1251-auth,
+         field    TYPE agr_1251-field,
+         low      TYPE agr_1251-low,
+         high     TYPE agr_1251-high,
+       END OF ty_1251,
+
+       BEGIN OF ty_stc,
+         agr_name TYPE agr_1251-agr_name,
+         low      TYPE agr_1251-low,
+         high     TYPE agr_1251-high,
+       END OF ty_stc,
+
+       BEGIN OF ty_tstct,
+         tcode TYPE tstct-tcode,
+         ttext TYPE tstct-ttext,
+       END OF ty_tstct,
+
+       BEGIN OF ty_ust04,
+         bname   TYPE ust04-bname,
+         profile TYPE ust04-profile,
+       END OF ty_ust04,
+
+
+       BEGIN OF ty_tcmap,
+         tckey     TYPE ty_value,     " T-code, wildcard or 'LOW - HIGH'
+         is_menu   TYPE abap_bool,    " found in AGR_TCODES
+         is_auth   TYPE abap_bool,    " found in S_TCODE
+         is_single TYPE abap_bool,    " exact T-code (text can be read)
+         low       TYPE agr_1251-low,
+         high      TYPE agr_1251-high,
+       END OF ty_tcmap.
+
+
+DATA: gt_usr       TYPE STANDARD TABLE OF ty_usr,        " BNAME
+      gt_uinfo     TYPE STANDARD TABLE OF ty_uinfo,      " BNAME
+      gt_user_role TYPE STANDARD TABLE OF ty_user_role,  " BNAME AGR_NAME
+      gt_roles     TYPE STANDARD TABLE OF ty_role,       " AGR_NAME
+      gt_prof      TYPE STANDARD TABLE OF ty_prof,       " AGR_NAME
+      gt_tcodes    TYPE STANDARD TABLE OF ty_tcode,      " AGR_NAME TCODE
+      gt_auth      TYPE STANDARD TABLE OF ty_1251,       " AGR_NAME OBJECT AUTH COUNTER
+      gt_stc       TYPE STANDARD TABLE OF ty_stc,        " AGR_NAME LOW HIGH
+      gt_tstct     TYPE STANDARD TABLE OF ty_tstct,      " TCODE
+      gt_direct    TYPE STANDARD TABLE OF ty_ust04,      " BNAME PROFILE
+      gt_role_rows TYPE ty_t_out,                        " AGR_NAME (role blocks)
+      gt_output    TYPE ty_t_out.                        " final ALV table
+
+DATA: gv_show_tc  TYPE abap_bool,     
+      gv_show_obj TYPE abap_bool,    
+      gv_run_date TYPE sy-datum,
+      gv_run_time TYPE sy-uzeit.
+
+DATA: gt_fieldcat TYPE slis_t_fieldcat_alv,
+      gs_layout   TYPE slis_layout_alv,
+      gv_col_pos  TYPE i.
+
+*----------------------------------------------------------------------*
+* S01 : Selection screen
+*----------------------------------------------------------------------*
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-b01.
+  SELECT-OPTIONS: so_user  FOR usr02-bname,
+                  so_role  FOR agr_users-agr_name,
+                  so_tcode FOR agr_tcodes-tcode,
+                  so_obj   FOR agr_1251-object.
+  PARAMETERS:     p_valid  AS CHECKBOX DEFAULT 'X'.
+SELECTION-SCREEN END OF BLOCK b01.
+
+*----------------------------------------------------------------------*
+* Main processing
+*----------------------------------------------------------------------*
+START-OF-SELECTION.
+
+  gv_run_date = sy-datum.
+  gv_run_time = sy-uzeit.
+
+  PERFORM get_data.
+  PERFORM process_matrix.
+
+  IF gt_output IS INITIAL.
+    MESSAGE 'No data found for the given selection.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  PERFORM build_fieldcat.
+  PERFORM display_alv.
+
+*----------------------------------------------------------------------*
+* F01 : Subroutines
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Form GET_DATA
+*&---------------------------------------------------------------------*
+
+
+
+*&---------------------------------------------------------------------*
+FORM get_data.
+
+  PERFORM set_output_scope.
+
+  PERFORM get_users.
+  IF gt_usr IS INITIAL.
+    RETURN.
+  ENDIF.
+
+  PERFORM get_user_names.
+  PERFORM get_role_assignments.
+  PERFORM get_role_details.
+  PERFORM get_tcode_texts.
+  PERFORM get_direct_profiles.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form SET_OUTPUT_SCOPE
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM set_output_scope.
+
+  gv_show_tc  = abap_true.
+  gv_show_obj = abap_true.
+
+  IF so_tcode[] IS INITIAL AND so_obj[] IS NOT INITIAL.
+    gv_show_tc = abap_false.
+  ENDIF.
+
+  IF so_obj[] IS INITIAL AND so_tcode[] IS NOT INITIAL.
+    gv_show_obj = abap_false.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_USERS
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM get_users.
+
+  SELECT bname, uflag, gltgv, gltgb
+    FROM usr02
+    INTO TABLE @gt_usr
+    WHERE bname IN @so_user.
+
+  IF p_valid = abap_true.
+    DELETE gt_usr WHERE uflag <> 0
+                     OR ( gltgv IS NOT INITIAL AND gltgv > sy-datum )
+                     OR ( gltgb IS NOT INITIAL AND gltgb < sy-datum ).
+  ENDIF.
+
+  SORT gt_usr BY bname.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_USER_NAMES
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM get_user_names.
+
+  DATA: lt_usr21 TYPE STANDARD TABLE OF ty_usr21,
+        lt_adrp  TYPE STANDARD TABLE OF ty_adrp,
+        lt_adcp  TYPE STANDARD TABLE OF ty_adcp,
+        ls_usr   TYPE ty_usr,
+        ls_usr21 TYPE ty_usr21,
+        ls_adrp  TYPE ty_adrp,
+        ls_adcp  TYPE ty_adcp,
+        ls_uinfo TYPE ty_uinfo.
+
+  SELECT bname, persnumber, addrnumber
+    FROM usr21
+    INTO TABLE @lt_usr21
+    FOR ALL ENTRIES IN @gt_usr
+    WHERE bname = @gt_usr-bname.
+
+  IF lt_usr21 IS NOT INITIAL.
+
+    SELECT persnumber, date_from, name_text, name_first, name_last
+      FROM adrp
+      INTO TABLE @lt_adrp
+      FOR ALL ENTRIES IN @lt_usr21
+      WHERE persnumber = @lt_usr21-persnumber
+        AND nation     = @space.
+
+    SELECT addrnumber, persnumber, date_from, department
+      FROM adcp
+      INTO TABLE @lt_adcp
+      FOR ALL ENTRIES IN @lt_usr21
+      WHERE addrnumber = @lt_usr21-addrnumber
+        AND persnumber = @lt_usr21-persnumber
+        AND nation     = @space.
+
+  ENDIF.
+
+* Keep only the latest address version per person
+  SORT lt_adrp BY persnumber ASCENDING date_from DESCENDING.
+  DELETE ADJACENT DUPLICATES FROM lt_adrp COMPARING persnumber.
+
+  SORT lt_adcp BY addrnumber ASCENDING persnumber ASCENDING date_from DESCENDING.
+  DELETE ADJACENT DUPLICATES FROM lt_adcp COMPARING addrnumber persnumber.
+
+  SORT lt_usr21 BY bname.
+
+* GT_USR is sorted by BNAME, so GT_UINFO is built sorted by BNAME
+  LOOP AT gt_usr INTO ls_usr.
+
+    CLEAR ls_uinfo.
+    ls_uinfo-bname = ls_usr-bname.
+
+    READ TABLE lt_usr21 INTO ls_usr21
+         WITH KEY bname = ls_usr-bname BINARY SEARCH.
+    IF sy-subrc = 0.
+
+      READ TABLE lt_adrp INTO ls_adrp
+           WITH KEY persnumber = ls_usr21-persnumber BINARY SEARCH.
+      IF sy-subrc = 0.
+        ls_uinfo-name_textc = ls_adrp-name_text.
+        IF ls_uinfo-name_textc IS INITIAL.
+          CONCATENATE ls_adrp-name_first ls_adrp-name_last
+                 INTO ls_uinfo-name_textc SEPARATED BY space.
+          CONDENSE ls_uinfo-name_textc.
+        ENDIF.
+      ENDIF.
+
+      READ TABLE lt_adcp INTO ls_adcp
+           WITH KEY addrnumber = ls_usr21-addrnumber
+                    persnumber = ls_usr21-persnumber BINARY SEARCH.
+      IF sy-subrc = 0.
+        ls_uinfo-department = ls_adcp-department.
+      ENDIF.
+
+    ENDIF.
+
+    APPEND ls_uinfo TO gt_uinfo.
+
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_ROLE_ASSIGNMENTS
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM get_role_assignments.
+
+  DATA: lr_from      TYPE RANGE OF agr_users-from_dat,
+        lr_to        TYPE RANGE OF agr_users-to_dat,
+        lt_agr_user  TYPE STANDARD TABLE OF ty_agr_user,
+        lt_assigned  TYPE STANDARD TABLE OF ty_role,
+        lt_agrs      TYPE STANDARD TABLE OF ty_agrs,
+        ls_agr_user  TYPE ty_agr_user,
+        ls_assigned  TYPE ty_role,
+        ls_agrs      TYPE ty_agrs,
+        ls_user_role TYPE ty_user_role,
+        ls_role      TYPE ty_role,
+        lv_tabix     TYPE sy-tabix.
+
+* Valid assignments only: FROM_DAT <= today <= TO_DAT
+  IF p_valid = abap_true.
+    APPEND VALUE #( sign = 'I' option = 'LE' low = sy-datum ) TO lr_from.
+    APPEND VALUE #( sign = 'I' option = 'GE' low = sy-datum ) TO lr_to.
+  ENDIF.
+
+  SELECT agr_name, uname
+    FROM agr_users
+    INTO TABLE @lt_agr_user
+    FOR ALL ENTRIES IN @gt_usr
+    WHERE uname    = @gt_usr-bname
+      AND from_dat IN @lr_from
+      AND to_dat   IN @lr_to.
+
+  IF lt_agr_user IS INITIAL.
+    RETURN.
+  ENDIF.
+
+* Distinct assigned roles -> which of them are composite roles?
+  LOOP AT lt_agr_user INTO ls_agr_user.
+    ls_assigned-agr_name = ls_agr_user-agr_name.
+    APPEND ls_assigned TO lt_assigned.
+  ENDLOOP.
+  SORT lt_assigned BY agr_name.
+  DELETE ADJACENT DUPLICATES FROM lt_assigned COMPARING agr_name.
+
+  SELECT agr_name, child_agr
+    FROM agr_agrs
+    INTO TABLE @lt_agrs
+    FOR ALL ENTRIES IN @lt_assigned
+    WHERE agr_name = @lt_assigned-agr_name.
+  SORT lt_agrs BY agr_name child_agr.
+
+  LOOP AT lt_agr_user INTO ls_agr_user.
+
+    READ TABLE lt_agrs TRANSPORTING NO FIELDS
+         WITH KEY agr_name = ls_agr_user-agr_name BINARY SEARCH.
+
+    IF sy-subrc = 0.
+*     Composite role -> its child single roles (parallel cursor)
+      lv_tabix = sy-tabix.
+      LOOP AT lt_agrs INTO ls_agrs FROM lv_tabix.
+        IF ls_agrs-agr_name <> ls_agr_user-agr_name.
+          EXIT.
+        ENDIF.
+        IF ls_agrs-agr_name IN so_role OR ls_agrs-child_agr IN so_role.
+          ls_user_role-bname    = ls_agr_user-uname.
+          ls_user_role-agr_name = ls_agrs-child_agr.
+          APPEND ls_user_role TO gt_user_role.
+        ENDIF.
+      ENDLOOP.
+
+    ELSEIF ls_agr_user-agr_name IN so_role.
+*     Single role
+      ls_user_role-bname    = ls_agr_user-uname.
+      ls_user_role-agr_name = ls_agr_user-agr_name.
+      APPEND ls_user_role TO gt_user_role.
+    ENDIF.
+
+  ENDLOOP.
+
+
+  SORT gt_user_role BY bname agr_name.
+  DELETE ADJACENT DUPLICATES FROM gt_user_role COMPARING bname agr_name.
+
+  LOOP AT gt_user_role INTO ls_user_role.
+    ls_role-agr_name = ls_user_role-agr_name.
+    APPEND ls_role TO gt_roles.
+  ENDLOOP.
+  SORT gt_roles BY agr_name.
+  DELETE ADJACENT DUPLICATES FROM gt_roles COMPARING agr_name.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_ROLE_DETAILS
+*&---------------------------------------------------------------------*
+
+FORM get_role_details.
+
+  DATA: lr_obj           TYPE RANGE OF agr_1251-object,
+        lv_stc_obj       TYPE agr_1251-object,
+        lv_stc_as_object TYPE abap_bool,
+        lt_1251          TYPE STANDARD TABLE OF ty_1251,
+        ls_1251          TYPE ty_1251,
+        ls_stc           TYPE ty_stc.
+
+  IF gt_roles IS INITIAL.
+    RETURN.
+  ENDIF.
+
+* 1. Generated profile per role (AGR_PROF has one line per language)
+  SELECT agr_name, profile
+    FROM agr_prof
+    INTO TABLE @gt_prof
+    FOR ALL ENTRIES IN @gt_roles
+    WHERE agr_name = @gt_roles-agr_name.
+  SORT gt_prof BY agr_name profile.
+  DELETE ADJACENT DUPLICATES FROM gt_prof COMPARING agr_name.
+
+* 2. Menu T-codes - only needed when T-code rows are shown.
+*    SO_TCODE can be applied in the database here, because a menu
+*    T-code row is shown only when the T-code itself matches.
+  IF gv_show_tc = abap_true.
+    SELECT agr_name, tcode
+      FROM agr_tcodes
+      INTO TABLE @gt_tcodes
+      FOR ALL ENTRIES IN @gt_roles
+      WHERE agr_name = @gt_roles-agr_name
+        AND exclude  = @space
+        AND tcode    IN @so_tcode.
+    DELETE gt_tcodes WHERE tcode IS INITIAL.
+    SORT gt_tcodes BY agr_name tcode.
+    DELETE ADJACENT DUPLICATES FROM gt_tcodes COMPARING agr_name tcode.
+  ENDIF.
+
+* 3. Authorization data. Which objects are read:
+*    - object rows shown -> objects in SO_OBJ (empty = all objects)
+*    - T-code rows shown -> S_TCODE as well (values for column A_TC)
+*    LV_STC_OBJ stays empty when T-code rows are not shown; OBJECT is
+*    never empty in AGR_1251, so that part of the condition is then
+*    simply false.
+  IF gv_show_obj = abap_true.
+    lr_obj = so_obj[].
+  ELSE.
+    APPEND VALUE #( sign = 'I' option = 'EQ' low = gc_s_tcode ) TO lr_obj.
+  ENDIF.
+
+  IF gv_show_tc = abap_true.
+    lv_stc_obj = gc_s_tcode.
+  ENDIF.
+
+  SELECT agr_name, counter, object, auth, field, low, high
+    FROM agr_1251
+    INTO TABLE @lt_1251
+    FOR ALL ENTRIES IN @gt_roles
+    WHERE agr_name = @gt_roles-agr_name
+      AND deleted  = @space
+      AND ( object IN @lr_obj OR object = @lv_stc_obj ).
+
+* S_TCODE goes to the A_TC column. It is listed as an object row too
+* only when the user asked for it explicitly in SO_OBJ.
+  IF so_obj[] IS NOT INITIAL AND gc_s_tcode IN so_obj.
+    lv_stc_as_object = abap_true.
+  ENDIF.
+
+  LOOP AT lt_1251 INTO ls_1251.
+
+    IF ls_1251-object = gc_s_tcode.
+
+      IF ls_1251-field = gc_tcd AND ls_1251-low IS NOT INITIAL.
+        ls_stc-agr_name = ls_1251-agr_name.
+        ls_stc-low      = ls_1251-low.
+        ls_stc-high     = ls_1251-high.
+        APPEND ls_stc TO gt_stc.
+      ENDIF.
+
+      IF lv_stc_as_object = abap_false.
+        CONTINUE.
+      ENDIF.
+
+    ENDIF.
+
+    APPEND ls_1251 TO gt_auth.
+
+  ENDLOOP.
+
+  FREE lt_1251.
+
+  SORT gt_stc BY agr_name low high.
+  DELETE ADJACENT DUPLICATES FROM gt_stc COMPARING agr_name low high.
+
+* OBJECT + AUTH together = one authorization instance; COUNTER keeps
+* the PFCG order of the fields inside the instance
+  SORT gt_auth BY agr_name object auth counter.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_TCODE_TEXTS
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM get_tcode_texts.
+
+  DATA: lt_keys  TYPE STANDARD TABLE OF tstct-tcode,
+        lv_tcode TYPE tstct-tcode,
+        ls_tcode TYPE ty_tcode,
+        ls_stc   TYPE ty_stc.
+
+  LOOP AT gt_tcodes INTO ls_tcode.
+    lv_tcode = ls_tcode-tcode.
+    APPEND lv_tcode TO lt_keys.
+  ENDLOOP.
+
+  LOOP AT gt_stc INTO ls_stc WHERE high IS INITIAL.
+    IF ls_stc-low NA '*'.
+      lv_tcode = ls_stc-low.
+      APPEND lv_tcode TO lt_keys.
+    ENDIF.
+  ENDLOOP.
+
+  SORT lt_keys BY table_line.
+  DELETE ADJACENT DUPLICATES FROM lt_keys COMPARING table_line.
+
+  IF lt_keys IS INITIAL.
+    RETURN.
+  ENDIF.
+
+  SELECT tcode, ttext
+    FROM tstct
+    INTO TABLE @gt_tstct
+    FOR ALL ENTRIES IN @lt_keys
+    WHERE sprsl = @sy-langu
+      AND tcode = @lt_keys-table_line.
+
+  SORT gt_tstct BY tcode.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_DIRECT_PROFILES
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+FORM get_direct_profiles.
+
+  DATA: lt_ust04   TYPE STANDARD TABLE OF ty_ust04,
+        lt_pkeys   TYPE STANDARD TABLE OF ust04-profile,
+        lt_genprof TYPE STANDARD TABLE OF ust04-profile,
+        ls_ust04   TYPE ty_ust04.
+
+  SELECT bname, profile
+    FROM ust04
+    INTO TABLE @lt_ust04
+    FOR ALL ENTRIES IN @gt_usr
+    WHERE bname = @gt_usr-bname.
+
+  IF lt_ust04 IS INITIAL.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_ust04 INTO ls_ust04.
+    APPEND ls_ust04-profile TO lt_pkeys.
+  ENDLOOP.
+  SORT lt_pkeys BY table_line.
+  DELETE ADJACENT DUPLICATES FROM lt_pkeys COMPARING table_line.
+
+* Which of these profiles are generated by a role?
+  SELECT profile
+    FROM agr_prof
+    INTO TABLE @lt_genprof
+    FOR ALL ENTRIES IN @lt_pkeys
+    WHERE profile = @lt_pkeys-table_line.
+  SORT lt_genprof BY table_line.
+
+  LOOP AT lt_ust04 INTO ls_ust04.
+    READ TABLE lt_genprof TRANSPORTING NO FIELDS
+         WITH KEY table_line = ls_ust04-profile BINARY SEARCH.
+    IF sy-subrc <> 0.
+      APPEND ls_ust04 TO gt_direct.
+    ENDIF.
+  ENDLOOP.
+
+  SORT gt_direct BY bname profile.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form PROCESS_MATRIX
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM process_matrix.
+
+  PERFORM build_role_blocks.
+  PERFORM build_user_rows.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_ROLE_BLOCKS
+*&---------------------------------------------------------------------*
+.
+*&---------------------------------------------------------------------*
+FORM build_role_blocks.
+
+  DATA: ls_role     TYPE ty_role,
+        ls_prof     TYPE ty_prof,
+        ls_row      TYPE ty_out,
+        lt_tc_rows  TYPE ty_t_out,
+        lt_obj_rows TYPE ty_t_out.
+
+  LOOP AT gt_roles INTO ls_role.
+
+    CLEAR: ls_prof, lt_tc_rows, lt_obj_rows.
+
+    READ TABLE gt_prof INTO ls_prof
+         WITH KEY agr_name = ls_role-agr_name BINARY SEARCH.
+
+    IF gv_show_tc = abap_true.
+      PERFORM build_tcode_rows USING    ls_role-agr_name ls_prof-profile
+                               CHANGING lt_tc_rows.
+    ENDIF.
+
+    IF gv_show_obj = abap_true.
+      PERFORM build_object_rows USING    ls_role-agr_name ls_prof-profile
+                                CHANGING lt_obj_rows.
+    ENDIF.
+
+*   The role must match every filter that was entered
+    IF so_tcode[] IS NOT INITIAL AND lt_tc_rows IS INITIAL.
+      CONTINUE.
+    ENDIF.
+    IF so_obj[] IS NOT INITIAL AND lt_obj_rows IS INITIAL.
+      CONTINUE.
+    ENDIF.
+
+    IF lt_tc_rows IS INITIAL AND lt_obj_rows IS INITIAL.
+*     Role without T-codes and objects: still listed (no data loss)
+      CLEAR ls_row.
+      ls_row-agr_name = ls_role-agr_name.
+      ls_row-rb_prof  = ls_prof-profile.
+      APPEND ls_row TO gt_role_rows.
+    ELSE.
+      APPEND LINES OF lt_tc_rows  TO gt_role_rows.
+      APPEND LINES OF lt_obj_rows TO gt_role_rows.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_TCODE_ROWS
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM build_tcode_rows USING    iv_agr_name TYPE agr_users-agr_name
+                               iv_profile  TYPE agr_prof-profile
+                      CHANGING ct_rows     TYPE ty_t_out.
+
+  DATA: lt_map   TYPE SORTED TABLE OF ty_tcmap WITH UNIQUE KEY tckey,
+        ls_map   TYPE ty_tcmap,
+        ls_tcode TYPE ty_tcode,
+        ls_stc   TYPE ty_stc,
+        ls_row   TYPE ty_out,
+        lv_tabix TYPE sy-tabix,
+        lv_hit   TYPE abap_bool.
+
+  FIELD-SYMBOLS <ls_map> TYPE ty_tcmap.
+
+* (a) Menu T-codes of the role
+  READ TABLE gt_tcodes TRANSPORTING NO FIELDS
+       WITH KEY agr_name = iv_agr_name BINARY SEARCH.
+  IF sy-subrc = 0.
+    lv_tabix = sy-tabix.
+    LOOP AT gt_tcodes INTO ls_tcode FROM lv_tabix.
+      IF ls_tcode-agr_name <> iv_agr_name.
+        EXIT.
+      ENDIF.
+      CLEAR ls_map.
+      ls_map-tckey     = ls_tcode-tcode.
+      ls_map-is_menu   = abap_true.
+      ls_map-is_single = abap_true.
+      ls_map-low       = ls_tcode-tcode.
+      INSERT ls_map INTO TABLE lt_map.
+    ENDLOOP.
+  ENDIF.
+
+* (b) S_TCODE values of the role
+  READ TABLE gt_stc TRANSPORTING NO FIELDS
+       WITH KEY agr_name = iv_agr_name BINARY SEARCH.
+  IF sy-subrc = 0.
+    lv_tabix = sy-tabix.
+    LOOP AT gt_stc INTO ls_stc FROM lv_tabix.
+      IF ls_stc-agr_name <> iv_agr_name.
+        EXIT.
+      ENDIF.
+
+      CLEAR ls_map.
+      ls_map-is_auth = abap_true.
+      ls_map-low     = ls_stc-low.
+      ls_map-high    = ls_stc-high.
+
+      IF ls_stc-high IS INITIAL AND ls_stc-low NA '*'.
+        ls_map-tckey     = ls_stc-low.            " exact T-code
+        ls_map-is_single = abap_true.
+      ELSEIF ls_stc-high IS INITIAL.
+        ls_map-tckey     = ls_stc-low.            " wildcard, e.g. FB*
+      ELSE.
+        CONCATENATE ls_stc-low '-' ls_stc-high    " range
+               INTO ls_map-tckey SEPARATED BY space.
+      ENDIF.
+
+      READ TABLE lt_map ASSIGNING <ls_map>
+           WITH TABLE KEY tckey = ls_map-tckey.
+      IF sy-subrc = 0.
+        <ls_map>-is_auth = abap_true.             " menu AND S_TCODE
+      ELSE.
+        INSERT ls_map INTO TABLE lt_map.          " S_TCODE only
+      ENDIF.
+    ENDLOOP.
+  ENDIF.
+
+* (c) One output row per merged entry
+  LOOP AT lt_map INTO ls_map.
+
+    IF so_tcode[] IS NOT INITIAL.
+      PERFORM check_tcode_filter USING    ls_map-low ls_map-high
+                                 CHANGING lv_hit.
+      IF lv_hit = abap_false.
+        CONTINUE.
+      ENDIF.
+    ENDIF.
+
+    CLEAR ls_row.
+    ls_row-agr_name = iv_agr_name.
+    ls_row-rb_prof  = iv_profile.
+
+    IF ls_map-is_menu = abap_true.
+      ls_row-tcode = ls_map-tckey.
+      PERFORM get_tcode_text USING ls_map-tckey CHANGING ls_row-ttext.
+    ENDIF.
+
+    IF ls_map-is_auth = abap_true.
+      ls_row-a_tc = ls_map-tckey.
+      IF ls_map-is_single = abap_true.
+        PERFORM get_tcode_text USING ls_map-tckey CHANGING ls_row-a_tc_txt.
+      ENDIF.
+    ENDIF.
+
+    APPEND ls_row TO ct_rows.
+
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form CHECK_TCODE_FILTER
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM check_tcode_filter USING    iv_low  TYPE agr_1251-low
+                                 iv_high TYPE agr_1251-high
+                        CHANGING cv_hit  TYPE abap_bool.
+
+  DATA: ls_sel     LIKE LINE OF so_tcode,
+        lv_pattern TYPE string,
+        lv_tcode   TYPE string.
+
+  cv_hit = abap_false.
+
+* 1. Exact T-code, or the user entered the wildcard value itself
+  IF iv_high IS INITIAL AND iv_low IN so_tcode.
+    cv_hit = abap_true.
+    RETURN.
+  ENDIF.
+
+* 2. Exact T-code that did not match -> no hit
+  IF iv_high IS INITIAL AND iv_low NA '*'.
+    RETURN.
+  ENDIF.
+
+* 3. Wildcard or range: check every single T-code entered in SO_TCODE
+  lv_pattern = iv_low.
+  LOOP AT so_tcode INTO ls_sel WHERE sign = 'I' AND option = 'EQ'.
+    lv_tcode = ls_sel-low.
+    IF iv_high IS INITIAL.
+      IF lv_tcode CP lv_pattern.
+        cv_hit = abap_true.
+        RETURN.
+      ENDIF.
+    ELSEIF ls_sel-low BETWEEN iv_low AND iv_high.
+      cv_hit = abap_true.
+      RETURN.
+    ENDIF.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form GET_TCODE_TEXT
+*&---------------------------------------------------------------------*
+FORM get_tcode_text USING    iv_tcode TYPE ty_value
+                    CHANGING cv_text  TYPE tstct-ttext.
+
+  DATA ls_tstct TYPE ty_tstct.
+
+  CLEAR cv_text.
+  READ TABLE gt_tstct INTO ls_tstct
+       WITH KEY tcode = iv_tcode BINARY SEARCH.
+  IF sy-subrc = 0.
+    cv_text = ls_tstct-ttext.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_OBJECT_ROWS
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM build_object_rows USING    iv_agr_name TYPE agr_users-agr_name
+                                iv_profile  TYPE agr_prof-profile
+                       CHANGING ct_rows     TYPE ty_t_out.
+
+  DATA: ls_auth      TYPE ty_1251,
+        ls_row       TYPE ty_out,
+        lv_tabix     TYPE sy-tabix,
+        lv_slot      TYPE i,
+        lv_value     TYPE ty_value,
+        lv_prev_obj  TYPE agr_1251-object,
+        lv_prev_auth TYPE agr_1251-auth.
+
+  READ TABLE gt_auth TRANSPORTING NO FIELDS
+       WITH KEY agr_name = iv_agr_name BINARY SEARCH.
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+  lv_tabix = sy-tabix.
+
+  LOOP AT gt_auth INTO ls_auth FROM lv_tabix.
+
+    IF ls_auth-agr_name <> iv_agr_name.
+      EXIT.
+    ENDIF.
+
+*   Next authorization instance -> close the open row
+    IF lv_slot > 0
+       AND ( ls_auth-object <> lv_prev_obj OR ls_auth-auth <> lv_prev_auth ).
+      APPEND ls_row TO ct_rows.
+      lv_slot = 0.
+    ENDIF.
+
+*   All 8 slots used -> close the row, continue on a new row
+    IF lv_slot = gc_max_slots.
+      APPEND ls_row TO ct_rows.
+      lv_slot = 0.
+    ENDIF.
+
+*   Start a new row
+    IF lv_slot = 0.
+      CLEAR ls_row.
+      ls_row-agr_name = iv_agr_name.
+      ls_row-rb_prof  = iv_profile.
+      ls_row-object   = ls_auth-object.
+    ENDIF.
+
+    lv_slot      = lv_slot + 1.
+    lv_prev_obj  = ls_auth-object.
+    lv_prev_auth = ls_auth-auth.
+
+    IF ls_auth-high IS INITIAL.
+      lv_value = ls_auth-low.
+    ELSE.
+      CONCATENATE ls_auth-low '-' ls_auth-high
+             INTO lv_value SEPARATED BY space.
+    ENDIF.
+
+    CASE lv_slot.
+      WHEN 1.
+        ls_row-field1 = ls_auth-field.
+        ls_row-low1   = lv_value.
+      WHEN 2.
+        ls_row-field2 = ls_auth-field.
+        ls_row-low2   = lv_value.
+      WHEN 3.
+        ls_row-field3 = ls_auth-field.
+        ls_row-low3   = lv_value.
+      WHEN 4.
+        ls_row-field4 = ls_auth-field.
+        ls_row-low4   = lv_value.
+      WHEN 5.
+        ls_row-field5 = ls_auth-field.
+        ls_row-low5   = lv_value.
+      WHEN 6.
+        ls_row-field6 = ls_auth-field.
+        ls_row-low6   = lv_value.
+      WHEN 7.
+        ls_row-field7 = ls_auth-field.
+        ls_row-low7   = lv_value.
+      WHEN 8.
+        ls_row-field8 = ls_auth-field.
+        ls_row-low8   = lv_value.
+    ENDCASE.
+
+  ENDLOOP.
+
+* Last open row
+  IF lv_slot > 0.
+    APPEND ls_row TO ct_rows.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_USER_ROWS
+*&---------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+FORM build_user_rows.
+
+  DATA: ls_usr       TYPE ty_usr,
+        ls_uinfo     TYPE ty_uinfo,
+        ls_user_role TYPE ty_user_role,
+        ls_direct    TYPE ty_ust04,
+        ls_row       TYPE ty_out,
+        lt_user_rows TYPE ty_t_out,
+        lv_ur_tabix  TYPE sy-tabix,
+        lv_rr_tabix  TYPE sy-tabix,
+        lv_dp_tabix  TYPE sy-tabix,
+        lv_no_filter TYPE abap_bool.
+
+  IF so_role[] IS INITIAL AND so_tcode[] IS INITIAL AND so_obj[] IS INITIAL.
+    lv_no_filter = abap_true.
+  ENDIF.
+
+  LOOP AT gt_usr INTO ls_usr.
+
+    CLEAR: ls_uinfo, lt_user_rows.
+
+    READ TABLE gt_uinfo INTO ls_uinfo
+         WITH KEY bname = ls_usr-bname BINARY SEARCH.
+
+*   (a) Role rows: copy each role block and add the user data
+    READ TABLE gt_user_role TRANSPORTING NO FIELDS
+         WITH KEY bname = ls_usr-bname BINARY SEARCH.
+    IF sy-subrc = 0.
+      lv_ur_tabix = sy-tabix.
+      LOOP AT gt_user_role INTO ls_user_role FROM lv_ur_tabix.
+        IF ls_user_role-bname <> ls_usr-bname.
+          EXIT.
+        ENDIF.
+
+        READ TABLE gt_role_rows TRANSPORTING NO FIELDS
+             WITH KEY agr_name = ls_user_role-agr_name BINARY SEARCH.
+        IF sy-subrc <> 0.
+          CONTINUE.            " role removed by SO_TCODE / SO_OBJ
+        ENDIF.
+
+        lv_rr_tabix = sy-tabix.
+        LOOP AT gt_role_rows INTO ls_row FROM lv_rr_tabix.
+          IF ls_row-agr_name <> ls_user_role-agr_name.
+            EXIT.
+          ENDIF.
+          ls_row-department = ls_uinfo-department.
+          ls_row-bname      = ls_usr-bname.
+          ls_row-name_textc = ls_uinfo-name_textc.
+          APPEND ls_row TO lt_user_rows.
+        ENDLOOP.
+      ENDLOOP.
+    ENDIF.
+
+*   (b) Direct profile rows, on top of the user's block
+    IF lt_user_rows IS NOT INITIAL OR lv_no_filter = abap_true.
+      READ TABLE gt_direct TRANSPORTING NO FIELDS
+           WITH KEY bname = ls_usr-bname BINARY SEARCH.
+      IF sy-subrc = 0.
+        lv_dp_tabix = sy-tabix.
+        LOOP AT gt_direct INTO ls_direct FROM lv_dp_tabix.
+          IF ls_direct-bname <> ls_usr-bname.
+            EXIT.
+          ENDIF.
+          CLEAR ls_row.
+          ls_row-department = ls_uinfo-department.
+          ls_row-bname      = ls_usr-bname.
+          ls_row-name_textc = ls_uinfo-name_textc.
+          ls_row-da_prof    = ls_direct-profile.
+          APPEND ls_row TO gt_output.
+        ENDLOOP.
+      ENDIF.
+    ENDIF.
+
+    APPEND LINES OF lt_user_rows TO gt_output.
+
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form BUILD_FIELDCAT
+*&---------------------------------------------------------------------*
+
+
+*&---------------------------------------------------------------------*
+FORM build_fieldcat.
+
+  CLEAR: gt_fieldcat, gv_col_pos.
+
+  PERFORM add_fcat USING 'DEPARTMENT' 'Department'               20 'X'.
+  PERFORM add_fcat USING 'BNAME'      'User ID'                  12 'X'.
+  PERFORM add_fcat USING 'NAME_TEXTC' 'User Name'                30 'X'.
+  PERFORM add_fcat USING 'AGR_NAME'   'SAP Role'                 30 'X'.
+  PERFORM add_fcat USING 'TCODE'      'Menu T-Code'              20 ' '.
+  PERFORM add_fcat USING 'TTEXT'      'Menu T-Code Description'  36 ' '.
+  PERFORM add_fcat USING 'A_TC'       'Auth. T-Code (S_TCODE)'   20 ' '.
+  PERFORM add_fcat USING 'A_TC_TXT'   'Auth. T-Code Description' 36 ' '.
+  PERFORM add_fcat USING 'RB_PROF'    'Role Based Profile'       12 ' '.
+  PERFORM add_fcat USING 'DA_PROF'    'Direct Assigned Profile'  12 ' '.
+  PERFORM add_fcat USING 'OBJECT'     'Auth. Object'             10 ' '.
+  PERFORM add_fcat USING 'FIELD1'     'Field 1'                  10 ' '.
+  PERFORM add_fcat USING 'LOW1'       'Value 1'                  20 ' '.
+  PERFORM add_fcat USING 'FIELD2'     'Field 2'                  10 ' '.
+  PERFORM add_fcat USING 'LOW2'       'Value 2'                  20 ' '.
+  PERFORM add_fcat USING 'FIELD3'     'Field 3'                  10 ' '.
+  PERFORM add_fcat USING 'LOW3'       'Value 3'                  20 ' '.
+  PERFORM add_fcat USING 'FIELD4'     'Field 4'                  10 ' '.
+  PERFORM add_fcat USING 'LOW4'       'Value 4'                  20 ' '.
+  PERFORM add_fcat USING 'FIELD5'     'Field 5'                  10 ' '.
+  PERFORM add_fcat USING 'LOW5'       'Value 5'                  20 ' '.
+  PERFORM add_fcat USING 'FIELD6'     'Field 6'                  10 ' '.
+  PERFORM add_fcat USING 'LOW6'       'Value 6'                  20 ' '.
+  PERFORM add_fcat USING 'FIELD7'     'Field 7'                  10 ' '.
+  PERFORM add_fcat USING 'LOW7'       'Value 7'                  20 ' '.
+  PERFORM add_fcat USING 'FIELD8'     'Field 8'                  10 ' '.
+  PERFORM add_fcat USING 'LOW8'       'Value 8'                  20 ' '.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form ADD_FCAT
+*&---------------------------------------------------------------------*
+FORM add_fcat USING iv_field TYPE c
+                    iv_text  TYPE c
+                    iv_len   TYPE i
+                    iv_key   TYPE c.
+
+  DATA ls_fcat TYPE slis_fieldcat_alv.
+
+  gv_col_pos = gv_col_pos + 1.
+
+  ls_fcat-col_pos      = gv_col_pos.
+  ls_fcat-fieldname    = iv_field.
+  ls_fcat-seltext_s    = iv_text.
+  ls_fcat-seltext_m    = iv_text.
+  ls_fcat-seltext_l    = iv_text.
+  ls_fcat-reptext_ddic = iv_text.
+  ls_fcat-ddictxt      = 'L'.          " always use the long text
+  ls_fcat-outputlen    = iv_len.
+  ls_fcat-key          = iv_key.
+
+  APPEND ls_fcat TO gt_fieldcat.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form DISPLAY_ALV
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM display_alv.
+
+  DATA: lv_repid   TYPE sy-repid,
+        ls_variant TYPE disvariant.
+
+  lv_repid          = sy-repid.
+  ls_variant-report = lv_repid.
+
+  gs_layout-zebra             = 'X'.
+  gs_layout-colwidth_optimize = 'X'.
+  gs_layout-window_titlebar   = 'User Access Matrix Report'.
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY'
+    EXPORTING
+      i_callback_program     = lv_repid
+      i_callback_top_of_page = 'TOP_OF_PAGE'
+      i_html_height_top      = 20
+      is_layout              = gs_layout
+      it_fieldcat            = gt_fieldcat
+      i_save                 = 'A'
+      is_variant             = ls_variant
+    TABLES
+      t_outtab               = gt_output
+    EXCEPTIONS
+      program_error          = 1
+      OTHERS                 = 2.
+
+  IF sy-subrc <> 0.
+    MESSAGE ID sy-msgid TYPE 'S' NUMBER sy-msgno
+            WITH sy-msgv1 sy-msgv2 sy-msgv3 sy-msgv4
+            DISPLAY LIKE 'E'.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& Form TOP_OF_PAGE
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+FORM top_of_page.
+
+  DATA: lt_header TYPE slis_t_listheader,
+        ls_header TYPE slis_listheader,
+        lv_date   TYPE c LENGTH 10,
+        lv_time   TYPE c LENGTH 8.
+
+  ls_header-typ  = 'H'.
+  ls_header-info = 'User Access Matrix Report'.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  WRITE gv_run_date TO lv_date.          " user date format
+  WRITE gv_run_time TO lv_time.
+  ls_header-typ = 'S'.
+  ls_header-key = 'Execution Date:'.
+  CONCATENATE lv_date lv_time INTO ls_header-info SEPARATED BY space.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Executed By:'.
+  ls_header-info = sy-uname.
+  APPEND ls_header TO lt_header.
+
+  CLEAR ls_header.
+  ls_header-typ  = 'S'.
+  ls_header-key  = 'Total Records:'.
+  ls_header-info = |{ lines( gt_output ) }|.
+  APPEND ls_header TO lt_header.
+
+  CALL FUNCTION 'REUSE_ALV_COMMENTARY_WRITE'
+    EXPORTING
+      it_list_commentary = lt_header.
+
+ENDFORM.
