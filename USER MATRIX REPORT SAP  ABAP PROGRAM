@@ -1,4 +1,3 @@
-
 *&---------------------------------------------------------------------*
 *& Report ZOM_R_UAM
 *&---------------------------------------------------------------------*
@@ -6,21 +5,22 @@
 *& Author      : M Umer Ihtisham
 *& Created on  : 01.12.2026
 
+
 REPORT zom_r_uam.
 
 *----------------------------------------------------------------------*
 * TOP : Tables, constants, types and global data
 *----------------------------------------------------------------------*
-TABLES: usr02, agr_users, agr_tcodes, agr_1251.   " for SELECT-OPTIONS
+TABLES: usr02, agr_users, agr_tcodes, agr_1251.
 
 CONSTANTS: gc_s_tcode   TYPE agr_1251-object VALUE 'S_TCODE',
            gc_tcd       TYPE agr_1251-field  VALUE 'TCD',
            gc_max_slots TYPE i               VALUE 8.
 
-
+* Field value as shown in the ALV: LOW, or 'LOW - HIGH' (40 + 3 + 40)
 TYPES ty_value TYPE c LENGTH 83.
 
-
+* Final ALV structure - exact column order of the specification
 TYPES: BEGIN OF ty_out,
          department TYPE adcp-department,
          bname      TYPE usr02-bname,
@@ -53,7 +53,7 @@ TYPES: BEGIN OF ty_out,
 
 TYPES ty_t_out TYPE STANDARD TABLE OF ty_out WITH DEFAULT KEY.
 
-
+* Working structures (one per source table)
 TYPES: BEGIN OF ty_usr,
          bname TYPE usr02-bname,
          uflag TYPE usr02-uflag,
@@ -143,17 +143,21 @@ TYPES: BEGIN OF ty_usr,
          profile TYPE ust04-profile,
        END OF ty_ust04,
 
+       BEGIN OF ty_subprof,
+         profn   TYPE ust10c-profn,
+         subprof TYPE ust10c-subprof,
+       END OF ty_subprof,
 
-       BEGIN OF ty_tcmap,
-         tckey     TYPE ty_value,     " T-code, wildcard or 'LOW - HIGH'
-         is_menu   TYPE abap_bool,    " found in AGR_TCODES
-         is_auth   TYPE abap_bool,    " found in S_TCODE
-         is_single TYPE abap_bool,    " exact T-code (text can be read)
+*      One S_TCODE entry of a role, used while building its T-code rows
+       BEGIN OF ty_tcent,
          low       TYPE agr_1251-low,
          high      TYPE agr_1251-high,
-       END OF ty_tcmap.
+         tckey     TYPE ty_value,
+         is_single TYPE abap_bool,
+         is_used   TYPE abap_bool,
+       END OF ty_tcent.
 
-
+* Global data (all tables are kept sorted for BINARY SEARCH)
 DATA: gt_usr       TYPE STANDARD TABLE OF ty_usr,        " BNAME
       gt_uinfo     TYPE STANDARD TABLE OF ty_uinfo,      " BNAME
       gt_user_role TYPE STANDARD TABLE OF ty_user_role,  " BNAME AGR_NAME
@@ -167,8 +171,8 @@ DATA: gt_usr       TYPE STANDARD TABLE OF ty_usr,        " BNAME
       gt_role_rows TYPE ty_t_out,                        " AGR_NAME (role blocks)
       gt_output    TYPE ty_t_out.                        " final ALV table
 
-DATA: gv_show_tc  TYPE abap_bool,     
-      gv_show_obj TYPE abap_bool,    
+DATA: gv_show_tc  TYPE abap_bool,     " show T-code rows
+      gv_show_obj TYPE abap_bool,     " show object rows
       gv_run_date TYPE sy-datum,
       gv_run_time TYPE sy-uzeit.
 
@@ -179,13 +183,38 @@ DATA: gt_fieldcat TYPE slis_t_fieldcat_alv,
 *----------------------------------------------------------------------*
 * S01 : Selection screen
 *----------------------------------------------------------------------*
-SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-b01.
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE gv_t01.
   SELECT-OPTIONS: so_user  FOR usr02-bname,
                   so_role  FOR agr_users-agr_name,
                   so_tcode FOR agr_tcodes-tcode,
                   so_obj   FOR agr_1251-object.
-  PARAMETERS:     p_valid  AS CHECKBOX DEFAULT 'X'.
 SELECTION-SCREEN END OF BLOCK b01.
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE gv_t02.
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_valid AS CHECKBOX DEFAULT 'X'.
+    SELECTION-SCREEN COMMENT 3(60) gv_c01 FOR FIELD p_valid.
+  SELECTION-SCREEN END OF LINE.
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_alltc AS CHECKBOX DEFAULT ' '.
+    SELECTION-SCREEN COMMENT 3(60) gv_c02 FOR FIELD p_alltc.
+  SELECTION-SCREEN END OF LINE.
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_obj AS CHECKBOX DEFAULT ' '.
+    SELECTION-SCREEN COMMENT 3(60) gv_c03 FOR FIELD p_obj.
+  SELECTION-SCREEN END OF LINE.
+SELECTION-SCREEN END OF BLOCK b02.
+
+*----------------------------------------------------------------------*
+* Selection screen texts
+*----------------------------------------------------------------------*
+INITIALIZATION.
+
+  gv_t01 = 'Selection Criteria'.
+  gv_t02 = 'Output Options'.
+  gv_c01 = 'Only valid users and valid role assignments'.
+  gv_c02 = 'Show all S_TCODE T-codes (also those not in role menu)'.
+  gv_c03 = 'Show authorization objects and field values'.
 
 *----------------------------------------------------------------------*
 * Main processing
@@ -213,9 +242,8 @@ START-OF-SELECTION.
 *&---------------------------------------------------------------------*
 *& Form GET_DATA
 *&---------------------------------------------------------------------*
-
-
-
+*& All database reads. Every SELECT is outside a LOOP; dependent reads
+*& use FOR ALL ENTRIES and are skipped when the driver table is empty.
 *&---------------------------------------------------------------------*
 FORM get_data.
 
@@ -237,18 +265,21 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form SET_OUTPUT_SCOPE
 *&---------------------------------------------------------------------*
+*& Decides which row sections are shown:
+*&   T-code rows : always, except when only SO_OBJ is entered
+*&   Object rows : only when P_OBJ is ticked or SO_OBJ is entered
 *&---------------------------------------------------------------------*
 FORM set_output_scope.
 
   gv_show_tc  = abap_true.
-  gv_show_obj = abap_true.
+  gv_show_obj = abap_false.
 
-  IF so_tcode[] IS INITIAL AND so_obj[] IS NOT INITIAL.
-    gv_show_tc = abap_false.
+  IF p_obj = abap_true OR so_obj[] IS NOT INITIAL.
+    gv_show_obj = abap_true.
   ENDIF.
 
-  IF so_obj[] IS INITIAL AND so_tcode[] IS NOT INITIAL.
-    gv_show_obj = abap_false.
+  IF so_obj[] IS NOT INITIAL AND so_tcode[] IS INITIAL.
+    gv_show_tc = abap_false.      " object question only
   ENDIF.
 
 ENDFORM.
@@ -256,6 +287,8 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form GET_USERS
 *&---------------------------------------------------------------------*
+*& Users in scope from USR02. With P_VALID: not locked (UFLAG = 0) and
+*& today inside the validity period (empty date = no limit).
 *&---------------------------------------------------------------------*
 FORM get_users.
 
@@ -277,6 +310,8 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form GET_USER_NAMES
 *&---------------------------------------------------------------------*
+*& Full name (ADRP) and department (ADCP) through USR21.
+*& Result: GT_UINFO, one line per user, sorted by BNAME.
 *&---------------------------------------------------------------------*
 FORM get_user_names.
 
@@ -362,6 +397,13 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form GET_ROLE_ASSIGNMENTS
 *&---------------------------------------------------------------------*
+*& Role assignments (AGR_USERS) resolved to single roles:
+*&   - composite role (found in AGR_AGRS) -> one entry per child role
+*&   - single role                        -> taken as it is
+*& SAP does not allow a composite role inside a composite role, so one
+*& level of expansion is enough.
+*& Result: GT_USER_ROLE (user + single role) and GT_ROLES (distinct
+*&         single roles, driver for all role-level reads).
 *&---------------------------------------------------------------------*
 FORM get_role_assignments.
 
@@ -438,7 +480,8 @@ FORM get_role_assignments.
 
   ENDLOOP.
 
-
+* A single role can come directly and through composite role(s):
+* keep it once per user
   SORT gt_user_role BY bname agr_name.
   DELETE ADJACENT DUPLICATES FROM gt_user_role COMPARING bname agr_name.
 
@@ -454,7 +497,13 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form GET_ROLE_DETAILS
 *&---------------------------------------------------------------------*
-
+*& For all single roles in GT_ROLES:
+*&   AGR_PROF   -> generated profile (RB_PROF)
+*&   AGR_TCODES -> menu T-codes (EXCLUDE = space)
+*&   AGR_1251   -> authorization data (DELETED = space), split into
+*&                 GT_STC  (S_TCODE / TCD values for column A_TC) and
+*&                 GT_AUTH (all other objects for the object rows)
+*&---------------------------------------------------------------------*
 FORM get_role_details.
 
   DATA: lr_obj           TYPE RANGE OF agr_1251-object,
@@ -478,16 +527,15 @@ FORM get_role_details.
   DELETE ADJACENT DUPLICATES FROM gt_prof COMPARING agr_name.
 
 * 2. Menu T-codes - only needed when T-code rows are shown.
-*    SO_TCODE can be applied in the database here, because a menu
-*    T-code row is shown only when the T-code itself matches.
+*    The full menu is read (SO_TCODE is applied later), because the
+*    report has to know whether a role has a menu at all.
   IF gv_show_tc = abap_true.
     SELECT agr_name, tcode
       FROM agr_tcodes
       INTO TABLE @gt_tcodes
       FOR ALL ENTRIES IN @gt_roles
       WHERE agr_name = @gt_roles-agr_name
-        AND exclude  = @space
-        AND tcode    IN @so_tcode.
+        AND exclude  = @space.
     DELETE gt_tcodes WHERE tcode IS INITIAL.
     SORT gt_tcodes BY agr_name tcode.
     DELETE ADJACENT DUPLICATES FROM gt_tcodes COMPARING agr_name tcode.
@@ -558,6 +606,8 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form GET_TCODE_TEXTS
 *&---------------------------------------------------------------------*
+*& Texts (TSTCT, logon language) for menu T-codes and for exact
+*& S_TCODE values. Wildcards and ranges have no text.
 *&---------------------------------------------------------------------*
 FORM get_tcode_texts.
 
@@ -599,14 +649,32 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form GET_DIRECT_PROFILES
 *&---------------------------------------------------------------------*
-
+*& Direct Assigned Profiles = UST04 profiles of the user that are not
+*& generated by any role, e.g. SAP_ALL, SAP_NEW.
+*& A profile counts as generated when it is
+*&   1. the profile of a role (AGR_PROF), or
+*&   2. a sub-profile of such a profile. A role with many authorizations
+*&      gets sub-profiles (T-D4420036 -> T-D44200361 ... T-D442003615),
+*&      which are also stored in UST04 but not in AGR_PROF. They are
+*&      found through UST10C and through their name (role profile +
+*&      running number).
+*& Result: GT_DIRECT sorted by BNAME PROFILE.
 *&---------------------------------------------------------------------*
 FORM get_direct_profiles.
 
   DATA: lt_ust04   TYPE STANDARD TABLE OF ty_ust04,
         lt_pkeys   TYPE STANDARD TABLE OF ust04-profile,
         lt_genprof TYPE STANDARD TABLE OF ust04-profile,
-        ls_ust04   TYPE ty_ust04.
+        lt_cand    TYPE STANDARD TABLE OF ust04-profile,
+        lt_parent  TYPE STANDARD TABLE OF ust04-profile,
+        lt_rolprof TYPE STANDARD TABLE OF ust04-profile,
+        lt_sub     TYPE STANDARD TABLE OF ty_subprof,
+        ls_ust04   TYPE ty_ust04,
+        ls_sub     TYPE ty_subprof,
+        lv_profile TYPE ust04-profile,
+        lv_str     TYPE string,
+        lv_len     TYPE i,
+        lv_cut     TYPE i.
 
   SELECT bname, profile
     FROM ust04
@@ -624,7 +692,7 @@ FORM get_direct_profiles.
   SORT lt_pkeys BY table_line.
   DELETE ADJACENT DUPLICATES FROM lt_pkeys COMPARING table_line.
 
-* Which of these profiles are generated by a role?
+* 1. Profiles that are the generated profile of a role
   SELECT profile
     FROM agr_prof
     INTO TABLE @lt_genprof
@@ -632,6 +700,74 @@ FORM get_direct_profiles.
     WHERE profile = @lt_pkeys-table_line.
   SORT lt_genprof BY table_line.
 
+* 2. The other profiles: is one of them a sub-profile of a role profile?
+  LOOP AT lt_pkeys INTO lv_profile.
+    READ TABLE lt_genprof TRANSPORTING NO FIELDS
+         WITH KEY table_line = lv_profile BINARY SEARCH.
+    IF sy-subrc <> 0.
+      APPEND lv_profile TO lt_cand.
+    ENDIF.
+  ENDLOOP.
+
+  IF lt_cand IS NOT INITIAL.
+
+*   2a. Parent profile from the composite profile table
+    SELECT profn, subprof
+      FROM ust10c
+      INTO TABLE @lt_sub
+      FOR ALL ENTRIES IN @lt_cand
+      WHERE subprof = @lt_cand-table_line.
+
+*   2b. Parent profile from the name: generated profile + 1 or 2 digits
+    LOOP AT lt_cand INTO lv_profile.
+      IF lv_profile CP 'T-*'.
+        lv_str = lv_profile.
+        lv_len = strlen( lv_str ).
+        DO 2 TIMES.
+          lv_cut = lv_len - sy-index.
+          IF lv_cut < 3.
+            EXIT.
+          ENDIF.
+          IF substring( val = lv_str off = lv_cut ) CO '0123456789'.
+            ls_sub-profn   = substring( val = lv_str len = lv_cut ).
+            ls_sub-subprof = lv_profile.
+            APPEND ls_sub TO lt_sub.
+          ENDIF.
+        ENDDO.
+      ENDIF.
+    ENDLOOP.
+
+*   2c. Keep only parents that really are role profiles
+    LOOP AT lt_sub INTO ls_sub.
+      lv_profile = ls_sub-profn.
+      APPEND lv_profile TO lt_parent.
+    ENDLOOP.
+    SORT lt_parent BY table_line.
+    DELETE ADJACENT DUPLICATES FROM lt_parent COMPARING table_line.
+
+    IF lt_parent IS NOT INITIAL.
+      SELECT profile
+        FROM agr_prof
+        INTO TABLE @lt_rolprof
+        FOR ALL ENTRIES IN @lt_parent
+        WHERE profile = @lt_parent-table_line.
+      SORT lt_rolprof BY table_line.
+
+      LOOP AT lt_sub INTO ls_sub.
+        READ TABLE lt_rolprof TRANSPORTING NO FIELDS
+             WITH KEY table_line = ls_sub-profn BINARY SEARCH.
+        IF sy-subrc = 0.
+          lv_profile = ls_sub-subprof.
+          APPEND lv_profile TO lt_genprof.
+        ENDIF.
+      ENDLOOP.
+      SORT lt_genprof BY table_line.
+      DELETE ADJACENT DUPLICATES FROM lt_genprof COMPARING table_line.
+    ENDIF.
+
+  ENDIF.
+
+* 3. Direct profiles = all others
   LOOP AT lt_ust04 INTO ls_ust04.
     READ TABLE lt_genprof TRANSPORTING NO FIELDS
          WITH KEY table_line = ls_ust04-profile BINARY SEARCH.
@@ -647,6 +783,10 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form PROCESS_MATRIX
 *&---------------------------------------------------------------------*
+*& Step 1: build the rows of every single role once (role blocks).
+*& Step 2: per user, copy the blocks of his roles and add his user
+*&         data, with his direct profile rows on top.
+*& A role block is the same for every user, so it is built only once.
 *&---------------------------------------------------------------------*
 FORM process_matrix.
 
@@ -658,7 +798,8 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form BUILD_ROLE_BLOCKS
 *&---------------------------------------------------------------------*
-.
+*& GT_ROLE_ROWS: per role first the T-code rows, then the object rows.
+*& Built in GT_ROLES order, so it is grouped and sorted by AGR_NAME.
 *&---------------------------------------------------------------------*
 FORM build_role_blocks.
 
@@ -711,20 +852,36 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form BUILD_TCODE_ROWS
 *&---------------------------------------------------------------------*
+*& T-code rows of one role (same grain as the old report):
+*&   (c) Role with menu: one row per menu T-code. A_TC shows the
+*&       S_TCODE entry that allows it - the same T-code, otherwise a
+*&       wildcard (FB*) or range (FB01 - FB99) that covers it.
+*&       A_TC empty = T-code is in the menu but NOT authorized.
+*&   (d) S_TCODE entries not shown in (c) are listed only when
+*&         - the role has no menu   -> exact T-codes go to TCODE too,
+*&                                     so the role shows its T-codes
+*&         - P_ALLTC is ticked      -> A_TC only
+*&         - SO_TCODE is entered    -> only the matching entries
 *&---------------------------------------------------------------------*
 FORM build_tcode_rows USING    iv_agr_name TYPE agr_users-agr_name
                                iv_profile  TYPE agr_prof-profile
                       CHANGING ct_rows     TYPE ty_t_out.
 
-  DATA: lt_map   TYPE SORTED TABLE OF ty_tcmap WITH UNIQUE KEY tckey,
-        ls_map   TYPE ty_tcmap,
-        ls_tcode TYPE ty_tcode,
-        ls_stc   TYPE ty_stc,
-        ls_row   TYPE ty_out,
-        lv_tabix TYPE sy-tabix,
-        lv_hit   TYPE abap_bool.
+  DATA: lt_menu     TYPE STANDARD TABLE OF ty_tcode,
+        lt_ent      TYPE STANDARD TABLE OF ty_tcent,   " exact, sorted by LOW
+        lt_pat      TYPE STANDARD TABLE OF ty_tcent,   " wildcards / ranges
+        ls_tcode    TYPE ty_tcode,
+        ls_stc      TYPE ty_stc,
+        ls_ent      TYPE ty_tcent,
+        ls_row      TYPE ty_out,
+        lv_tabix    TYPE sy-tabix,
+        lv_found    TYPE abap_bool,
+        lv_hit      TYPE abap_bool,
+        lv_has_menu TYPE abap_bool,
+        lv_tcode    TYPE string,
+        lv_pattern  TYPE string.
 
-  FIELD-SYMBOLS <ls_map> TYPE ty_tcmap.
+  FIELD-SYMBOLS <ls_ent> TYPE ty_tcent.
 
 * (a) Menu T-codes of the role
   READ TABLE gt_tcodes TRANSPORTING NO FIELDS
@@ -735,16 +892,15 @@ FORM build_tcode_rows USING    iv_agr_name TYPE agr_users-agr_name
       IF ls_tcode-agr_name <> iv_agr_name.
         EXIT.
       ENDIF.
-      CLEAR ls_map.
-      ls_map-tckey     = ls_tcode-tcode.
-      ls_map-is_menu   = abap_true.
-      ls_map-is_single = abap_true.
-      ls_map-low       = ls_tcode-tcode.
-      INSERT ls_map INTO TABLE lt_map.
+      APPEND ls_tcode TO lt_menu.
     ENDLOOP.
   ENDIF.
 
-* (b) S_TCODE values of the role
+  IF lt_menu IS NOT INITIAL.
+    lv_has_menu = abap_true.
+  ENDIF.
+
+* (b) S_TCODE entries of the role (GT_STC is sorted by AGR_NAME LOW)
   READ TABLE gt_stc TRANSPORTING NO FIELDS
        WITH KEY agr_name = iv_agr_name BINARY SEARCH.
   IF sy-subrc = 0.
@@ -754,36 +910,82 @@ FORM build_tcode_rows USING    iv_agr_name TYPE agr_users-agr_name
         EXIT.
       ENDIF.
 
-      CLEAR ls_map.
-      ls_map-is_auth = abap_true.
-      ls_map-low     = ls_stc-low.
-      ls_map-high    = ls_stc-high.
+      CLEAR ls_ent.
+      ls_ent-low  = ls_stc-low.
+      ls_ent-high = ls_stc-high.
 
       IF ls_stc-high IS INITIAL AND ls_stc-low NA '*'.
-        ls_map-tckey     = ls_stc-low.            " exact T-code
-        ls_map-is_single = abap_true.
-      ELSEIF ls_stc-high IS INITIAL.
-        ls_map-tckey     = ls_stc-low.            " wildcard, e.g. FB*
+        ls_ent-tckey     = ls_stc-low.             " exact T-code
+        ls_ent-is_single = abap_true.
+        APPEND ls_ent TO lt_ent.
       ELSE.
-        CONCATENATE ls_stc-low '-' ls_stc-high    " range
-               INTO ls_map-tckey SEPARATED BY space.
-      ENDIF.
-
-      READ TABLE lt_map ASSIGNING <ls_map>
-           WITH TABLE KEY tckey = ls_map-tckey.
-      IF sy-subrc = 0.
-        <ls_map>-is_auth = abap_true.             " menu AND S_TCODE
-      ELSE.
-        INSERT ls_map INTO TABLE lt_map.          " S_TCODE only
+        IF ls_stc-high IS INITIAL.
+          ls_ent-tckey = ls_stc-low.               " wildcard, e.g. FB*
+        ELSE.
+          CONCATENATE ls_stc-low '-' ls_stc-high   " range
+                 INTO ls_ent-tckey SEPARATED BY space.
+        ENDIF.
+        APPEND ls_ent TO lt_pat.
       ENDIF.
     ENDLOOP.
   ENDIF.
 
-* (c) One output row per merged entry
-  LOOP AT lt_map INTO ls_map.
+* (c) One row per menu T-code
+  LOOP AT lt_menu INTO ls_tcode.
+
+    IF so_tcode[] IS NOT INITIAL AND ls_tcode-tcode NOT IN so_tcode.
+      CONTINUE.
+    ENDIF.
+
+    CLEAR ls_row.
+    ls_row-agr_name = iv_agr_name.
+    ls_row-rb_prof  = iv_profile.
+    ls_row-tcode    = ls_tcode-tcode.
+    PERFORM get_tcode_text USING ls_tcode-tcode CHANGING ls_row-ttext.
+
+*   S_TCODE entry that allows this T-code: the same T-code first ...
+    READ TABLE lt_ent ASSIGNING <ls_ent>
+         WITH KEY low = ls_tcode-tcode BINARY SEARCH.
+    IF sy-subrc = 0.
+      ls_row-a_tc      = <ls_ent>-tckey.
+      ls_row-a_tc_txt  = ls_row-ttext.
+      <ls_ent>-is_used = abap_true.
+    ELSE.
+*     ... otherwise a wildcard or range that covers it
+      lv_found = abap_false.
+      lv_tcode = ls_tcode-tcode.
+      LOOP AT lt_pat ASSIGNING <ls_ent>.
+        IF <ls_ent>-high IS INITIAL.
+          lv_pattern = <ls_ent>-low.
+          IF lv_tcode CP lv_pattern.
+            lv_found = abap_true.
+          ENDIF.
+        ELSEIF ls_tcode-tcode BETWEEN <ls_ent>-low AND <ls_ent>-high.
+          lv_found = abap_true.
+        ENDIF.
+        IF lv_found = abap_true.
+          ls_row-a_tc      = <ls_ent>-tckey.
+          <ls_ent>-is_used = abap_true.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+
+    APPEND ls_row TO ct_rows.
+
+  ENDLOOP.
+
+* (d) S_TCODE entries that were not shown on a menu row
+  IF lv_has_menu = abap_true AND p_alltc = abap_false AND so_tcode[] IS INITIAL.
+    RETURN.
+  ENDIF.
+
+  APPEND LINES OF lt_pat TO lt_ent.        " exact T-codes first, then wildcards/ranges
+
+  LOOP AT lt_ent INTO ls_ent WHERE is_used = abap_false.
 
     IF so_tcode[] IS NOT INITIAL.
-      PERFORM check_tcode_filter USING    ls_map-low ls_map-high
+      PERFORM check_tcode_filter USING    ls_ent-low ls_ent-high
                                  CHANGING lv_hit.
       IF lv_hit = abap_false.
         CONTINUE.
@@ -793,16 +995,14 @@ FORM build_tcode_rows USING    iv_agr_name TYPE agr_users-agr_name
     CLEAR ls_row.
     ls_row-agr_name = iv_agr_name.
     ls_row-rb_prof  = iv_profile.
+    ls_row-a_tc     = ls_ent-tckey.
 
-    IF ls_map-is_menu = abap_true.
-      ls_row-tcode = ls_map-tckey.
-      PERFORM get_tcode_text USING ls_map-tckey CHANGING ls_row-ttext.
-    ENDIF.
-
-    IF ls_map-is_auth = abap_true.
-      ls_row-a_tc = ls_map-tckey.
-      IF ls_map-is_single = abap_true.
-        PERFORM get_tcode_text USING ls_map-tckey CHANGING ls_row-a_tc_txt.
+    IF ls_ent-is_single = abap_true.
+      PERFORM get_tcode_text USING ls_ent-tckey CHANGING ls_row-a_tc_txt.
+      IF lv_has_menu = abap_false.
+*       Role without menu: its S_TCODE T-codes are the role's T-codes
+        ls_row-tcode = ls_ent-tckey.
+        ls_row-ttext = ls_row-a_tc_txt.
       ENDIF.
     ENDIF.
 
@@ -815,6 +1015,9 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form CHECK_TCODE_FILTER
 *&---------------------------------------------------------------------*
+*& Does a T-code entry (exact value, wildcard or range) match SO_TCODE?
+*& A wildcard / range counts as a hit when it grants a T-code that was
+*& entered as a single value in SO_TCODE (e.g. FB* grants FB60).
 *&---------------------------------------------------------------------*
 FORM check_tcode_filter USING    iv_low  TYPE agr_1251-low
                                  iv_high TYPE agr_1251-high
@@ -857,7 +1060,7 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form GET_TCODE_TEXT
 *&---------------------------------------------------------------------*
-FORM get_tcode_text USING    iv_tcode TYPE ty_value
+FORM get_tcode_text USING    iv_tcode TYPE c
                     CHANGING cv_text  TYPE tstct-ttext.
 
   DATA ls_tstct TYPE ty_tstct.
@@ -874,6 +1077,10 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form BUILD_OBJECT_ROWS
 *&---------------------------------------------------------------------*
+*& One row per authorization instance (OBJECT + AUTH) of the role.
+*& Its field/value pairs go to FIELD1/LOW1 ... FIELD8/LOW8 in PFCG
+*& order. A 9th value closes the row and continues on a new row for
+*& the same OBJECT. A range is shown as 'LOW - HIGH'.
 *&---------------------------------------------------------------------*
 FORM build_object_rows USING    iv_agr_name TYPE agr_users-agr_name
                                 iv_profile  TYPE agr_prof-profile
@@ -971,7 +1178,12 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form BUILD_USER_ROWS
 *&---------------------------------------------------------------------*
-
+*& Final table GT_OUTPUT. Per user (sorted by BNAME):
+*&   1. Direct profile rows
+*&   2. Role blocks of all his single roles (sorted by AGR_NAME)
+*& Direct profile rows are shown for every user that has role rows.
+*& Without any SO_ROLE / SO_TCODE / SO_OBJ filter they are also shown
+*& for users that have no roles at all (e.g. only SAP_ALL).
 *&---------------------------------------------------------------------*
 FORM build_user_rows.
 
@@ -1055,10 +1267,15 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form BUILD_FIELDCAT
 *&---------------------------------------------------------------------*
-
-
+*& Field catalog in the exact column order of the specification.
+*& The first four columns are key columns: they stay fixed while
+*& scrolling to the right through the field/value columns.
+*& Without object rows the object columns are hidden (still available
+*& through the layout button).
 *&---------------------------------------------------------------------*
 FORM build_fieldcat.
+
+  FIELD-SYMBOLS <ls_fcat> TYPE slis_fieldcat_alv.
 
   CLEAR: gt_fieldcat, gv_col_pos.
 
@@ -1066,8 +1283,8 @@ FORM build_fieldcat.
   PERFORM add_fcat USING 'BNAME'      'User ID'                  12 'X'.
   PERFORM add_fcat USING 'NAME_TEXTC' 'User Name'                30 'X'.
   PERFORM add_fcat USING 'AGR_NAME'   'SAP Role'                 30 'X'.
-  PERFORM add_fcat USING 'TCODE'      'Menu T-Code'              20 ' '.
-  PERFORM add_fcat USING 'TTEXT'      'Menu T-Code Description'  36 ' '.
+  PERFORM add_fcat USING 'TCODE'      'T-Code'                   20 ' '.
+  PERFORM add_fcat USING 'TTEXT'      'T-Code Description'       36 ' '.
   PERFORM add_fcat USING 'A_TC'       'Auth. T-Code (S_TCODE)'   20 ' '.
   PERFORM add_fcat USING 'A_TC_TXT'   'Auth. T-Code Description' 36 ' '.
   PERFORM add_fcat USING 'RB_PROF'    'Role Based Profile'       12 ' '.
@@ -1089,6 +1306,15 @@ FORM build_fieldcat.
   PERFORM add_fcat USING 'LOW7'       'Value 7'                  20 ' '.
   PERFORM add_fcat USING 'FIELD8'     'Field 8'                  10 ' '.
   PERFORM add_fcat USING 'LOW8'       'Value 8'                  20 ' '.
+
+  IF gv_show_obj = abap_false.
+    LOOP AT gt_fieldcat ASSIGNING <ls_fcat>
+         WHERE fieldname = 'OBJECT'
+            OR fieldname CP 'FIELD+'
+            OR fieldname CP 'LOW+'.
+      <ls_fcat>-no_out = 'X'.
+    ENDLOOP.
+  ENDIF.
 
 ENDFORM.
 
@@ -1121,6 +1347,9 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form DISPLAY_ALV
 *&---------------------------------------------------------------------*
+*& Grid with zebra lines and optimized column widths. The standard grid
+*& toolbar gives sort, filter, layouts (I_SAVE = 'A') and Excel export
+*& (Export > Spreadsheet).
 *&---------------------------------------------------------------------*
 FORM display_alv.
 
@@ -1160,6 +1389,7 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& Form TOP_OF_PAGE
 *&---------------------------------------------------------------------*
+*& ALV header: title, execution date/time, executed by, record count
 *&---------------------------------------------------------------------*
 FORM top_of_page.
 
